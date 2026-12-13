@@ -19,10 +19,10 @@ MonoBehaviour:
   viscosity: 0
   thermoactivity: 0
   vitality: 6
-  conductivity: 0
+  conductivity: 3
   psychoactivity: 0
   entropy: 0
-  attributes: 010000000300000005000000040000000600000009000000020000000200000002000000
+  attributes: fcffffff0000000000000000000000000000000006000000030000000000000000000000
   isCommon: 0
   isEpic: 0
   isIdeal: 0

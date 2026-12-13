@@ -27,6 +27,8 @@ public class TimeManager : MonoBehaviour
     public int CurrentDay => currentDay;
     public int CurrentHour => currentHour;
     public int CurrentMinute => currentMinute;
+    public int AbsoluteMinute => CurrentDay * 1440 + CurrentHour * 60 + CurrentMinute;
+    public int Workday => Mathf.Max(1, CurrentDay - (CurrentHour < dayStartHour ? 1 : 0));
 
     public bool IsDay => currentHour >= dayStartHour && currentHour < nightStartHour;
 
@@ -53,6 +55,9 @@ public class TimeManager : MonoBehaviour
 
     private void Update()
     {
+        if (EnchantingStation.IsTracing)
+            return;
+
         timer += Time.deltaTime;
 
         if (timer >= realSecondsPerGameMinute)
@@ -99,6 +104,16 @@ public class TimeManager : MonoBehaviour
         timer = 0f;
 
         OnTimeChanged?.Invoke(currentHour, currentMinute);
+    }
+
+    public void SleepUntilMorning()
+    {
+        // After midnight the calendar already shows the date of the upcoming morning.
+        int morningDay = currentHour < dayStartHour ? currentDay : currentDay + 1;
+        int previousDay = currentDay;
+        SetTime(morningDay, startHour, startMinute);
+        if (morningDay != previousDay)
+            OnDayStarted?.Invoke(morningDay);
     }
 
     public string GetTimeString()

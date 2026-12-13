@@ -74,7 +74,7 @@ public class PlayerInteractor : MonoBehaviour
     public void OnInteract()
     {
         // a menu is open: E belongs to the UI, not to the world behind it
-        if (PlayerInputHandler.fromInventory)
+        if (PlayerInputHandler.fromInventory || EnchantingStation.IsTracing || WorkshopPanel.IsOpen)
             return;
 
         Debug.Log("[1] OnInteract вызван");
@@ -112,10 +112,16 @@ public class PlayerInteractor : MonoBehaviour
             }
         }
 
+        if (heldRb != null && heldRb.TryGetComponent<IngridientStats>(out _) && TryDropIntoCauldron(ray))
+            return;
+
         var interactable = FindTarget(ray);
 
         if (heldObject != null)
         {
+            if (interactable is EnchantingStation station && station.PlaceHeld(this))
+                return;
+
             // A visitor takes the item you hold (a quest hand-in) instead of it being dropped.
             if (interactable is NPCQuest)
             {
@@ -131,6 +137,30 @@ public class PlayerInteractor : MonoBehaviour
 
         Debug.Log($"[3] IInteractable = {(interactable != null ? interactable.GetType().Name : "NULL")}");
         interactable?.Interact(this);
+    }
+
+    private bool TryDropIntoCauldron(Ray ray)
+    {
+        var hits = Physics.RaycastAll(ray, interactDistance, layerMask, QueryTriggerInteraction.Collide);
+        float clearDistance = interactDistance;
+        foreach (var hit in hits)
+        {
+            if (!hit.collider.isTrigger && !IsHeld(hit.collider))
+                clearDistance = Mathf.Min(clearDistance, hit.distance);
+        }
+
+        foreach (var hit in hits)
+        {
+            if (hit.collider.isTrigger && hit.collider.TryGetComponent<CauldronState>(out var cauldron) &&
+                cauldron.CanDepositFromAim(heldRb, ray, clearDistance))
+            {
+                var ingredient = heldRb;
+                Drop();
+                cauldron.DepositIngredient(ingredient);
+                return true;
+            }
+        }
+        return false;
     }
 
     // What the player is pointing at. Items win over other things near the crosshair (a sword
@@ -283,6 +313,13 @@ public class PlayerInteractor : MonoBehaviour
 
     void Update()
     {
+        if (Keyboard.current != null && Keyboard.current.qKey.wasPressedThisFrame &&
+            Time.timeScale > 0 && !PlayerInputHandler.fromInventory && !EnchantingStation.IsTracing &&
+            !MageTower.Shop.BookStation.IsAnyBookOpen && cam != null)
+        {
+            if (FindTarget(cam.ViewportPointToRay(new Vector3(.5f, .5f, 0f))) is NPCQuest order)
+                order.Defer();
+        }
         if (heldRb == null) return;
         // Adjust hold distance with mouse scroll
         float scrollInput = Mouse.current.scroll.ReadValue().y;

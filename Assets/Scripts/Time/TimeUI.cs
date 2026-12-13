@@ -31,6 +31,7 @@ public class TimeUI : MonoBehaviour
 
     private void OnTimeChanged(int hour, int minute)
     {
+        dayText.text = $"Day {TimeManager.Instance.CurrentDay}";
         timeText.text = $"{hour:00}:{minute:00}";
     }
 

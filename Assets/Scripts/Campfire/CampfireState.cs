@@ -1,4 +1,3 @@
-using NUnit.Framework;
 using UnityEngine;
 
 [RequireComponent(typeof(AudioSource))]
@@ -36,7 +35,12 @@ public class CampfireState : MonoBehaviour
         if (isCampfireLit)
         {
             timeBeforeFireGone -= Time.deltaTime;
+            if (timeBeforeFireGone <= 0f)
+                campfire.HardReset();
+        }
 
+        if (isCampfireLit)
+        {
             if (audioSource != null)
             {
                 if (campfireSound != null && audioSource.clip != campfireSound)
@@ -62,16 +66,6 @@ public class CampfireState : MonoBehaviour
             }
         }
 
-        if (timeBeforeFireGone < 0)
-        {
-            isCampfireLit = false;
-            campfire.HardReset();
-
-            if (audioSource != null && audioSource.isPlaying)
-            {
-                audioSource.Stop();
-            }
-        }
     }
 
     private void OnDisable()

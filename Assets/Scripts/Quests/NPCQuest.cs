@@ -4,82 +4,45 @@ public class NPCQuest : MonoBehaviour, IInteractable
 {
     [SerializeField] private QuestData quest;
 
-    public void Initialize(QuestData questData)
-    {
-        quest = questData;
-
-        Debug.Log($"NPCQuest initialized with quest: {quest.id}");
-    }
-    public bool CanInteract(PlayerInteractor interactor) => true;
+    public void Initialize(QuestData questData) => quest = questData;
+    public bool CanInteract(PlayerInteractor interactor) => quest != null &&
+        GetComponent<NPCController>().CanInteract();
 
     public void Interact(PlayerInteractor interactor)
     {
-        if (QuestManager.Instance.IsQuestCompleted(quest.id))
-        {
-            Debug.Log("Quest already completed");
+        if (!CanInteract(interactor))
             return;
-        }
 
-        if (QuestManager.Instance.HasQuest(quest.id))
+        var quests = QuestManager.Instance;
+        var visitor = GetComponent<NPCController>();
+        if (quests.IsQuestCompleted(quest.id))
+            return;
+
+        QuestInstance active = quests.activeQuests.Find(q => q.data == quest);
+        if (active != null)
         {
-            if (QuestManager.Instance.CanTurnIn(quest.id))
+            if (active.dueAt > 0 && TimeManager.Instance.AbsoluteMinute >= active.dueAt)
+                return;
+            if (quests.CanTurnIn(quest.id) && quests.TurnInQuest(quest.id, interactor?.transform))
             {
-                Transform handInOrigin = interactor != null ? interactor.transform : null;
-
-                if (!QuestManager.Instance.TurnInQuest(quest.id, handInOrigin))
-                {
-                    Debug.Log("Quest items are missing");
-                    return;
-                }
-
-                Debug.Log("Quest turned in");
-
+                visitor.Leave();
                 GameEvents.OnQuestTurnedIn?.Invoke(quest.id);
-
-                NPCController npcController = GetComponent<NPCController>();
-
-                if (npcController != null)
-                    npcController.Leave();
             }
             else
-            {
-                Debug.Log("Quest not completed yet");
-            }
-
+                FindFirstObjectByType<QuestTextUI>()?.ShowStatus("РџСЂРёРЅРµСЃРё РіРѕС‚РѕРІС‹Р№ РїСЂРµРґРјРµС‚ Рє РїРѕСЃРµС‚РёС‚РµР»СЋ.");
             return;
         }
 
-        Debug.Log("Quest given");
-
-        QuestManager.Instance.AddQuest(quest);
-
-        GameEvents.OnNPCInteracted?.Invoke(quest.id);
-
-        NPCController controller = GetComponent<NPCController>();
-
-        if (controller != null)
-            controller.Leave();
+        NPCManager.Instance.AcceptOrder(quest, interactor);
     }
 
-    public string GetInteractionText()
+    public void Defer()
     {
-        if (QuestManager.Instance.IsQuestCompleted(quest.id))
-            return "Заказ выполнен";
-
-        if (QuestManager.Instance.HasQuest(quest.id))
-        {
-            if (QuestManager.Instance.CanTurnIn(quest.id))
-                return "Сдать заказ";
-
-            return "Заказ в процессе";
-        }
-
-        return "Взять заказ";
+        if (!CanInteract(null) || !NPCManager.Instance.IsWorkshopOrder(quest) ||
+            QuestManager.Instance.HasQuest(quest.id))
+            return;
+        NPCManager.Instance.Defer(quest);
+        GetComponent<NPCController>().Leave();
+        FindFirstObjectByType<QuestTextUI>()?.ShowStatus("Р—Р°РєР°Р· РѕС‚Р»РѕР¶РµРЅ РґРѕ Р·Р°РІС‚СЂР°.");
     }
-
-    public Transform GetTransform() => transform;
-
-    public void OnFocusEnter(PlayerInteractor interactor) { }
-
-    public void OnFocusExit(PlayerInteractor interactor) { }
 }

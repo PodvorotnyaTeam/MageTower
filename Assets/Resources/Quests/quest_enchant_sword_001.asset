@@ -13,11 +13,8 @@ MonoBehaviour:
   m_Name: quest_enchant_sword_001
   m_EditorClassIdentifier: Assembly-CSharp::QuestData
   id: quest_enchant_sword_001
-  title: "\u0417\u0430\u043A\u0430\u0437: \u0437\u0430\u0447\u0430\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439
-    \u043C\u0435\u0447"
-  description: "\u0417\u0430\u0447\u0430\u0440\u0443\u0439\u0442\u0435 \u043C\u0435\u0447
-    \u043E\u0433\u043D\u0451\u043C (\u0442\u0440\u0430\u0444\u0430\u0440\u0435\u0442 \u043E\u0433\u043D\u044F)
-    \u0438 \u0432\u0435\u0440\u043D\u0438\u0442\u0435 \u0435\u0433\u043E \u0437\u0430\u043A\u0430\u0437\u0447\u0438\u043A\u0443."
+  title: "Огонь для ночного дозора"
+  description: "Зачаруй меч посетителя огнём и верни его к стойке."
   type: 0
   objectives:
   - id: enchant_sword
@@ -27,7 +24,13 @@ MonoBehaviour:
     requiredEffect: fire
   faction: {fileID: 11400000, guid: 8637c53c0bfe7da47ad2b91ab3a0d862, type: 2}
   reputationReward: 25
-  reputationPenalty: 15
-  rewardGold: 100
-  timeLimit: 600
+  reputationPenalty: 0
+  rewardGold: 0
+  timeLimit: 0
+  offerHour: 8
+  deadlineHour: 20
+  customerName: "Капитан дозора"
+  workshopInstructions: "Положи меч клиента на стол. Возьми со стендов железную заготовку и трафарет огня (E выдаёт припас, F достаёт его). Положи их на стол. Нажми E у края стола, обведи контур и установи руну. Нажми E, глядя на флакон маны, чтобы закрепить руну."
+  customerItem: {fileID: 7828415125606247993, guid: 9dc393d4a5a9ca9479881b707aff7439, type: 3}
+  extraOrder: {fileID: 11400000, guid: 361aacb08225404fac54065f8adf62c8, type: 2}
   requiredFlags: []

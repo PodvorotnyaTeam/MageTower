@@ -37,6 +37,7 @@ public class CursorState : MonoBehaviour
         // locking it here would make the two fight).
         bool menuOpen = PlayerInputHandler.fromInventory
             || MageTower.Shop.BookStation.IsAnyBookOpen
+            || EnchantingStation.IsTracing
             || Time.timeScale <= 0f;
         bool locked = hasPlayer && !menuOpen;
 

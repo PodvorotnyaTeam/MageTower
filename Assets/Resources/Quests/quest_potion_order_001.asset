@@ -28,6 +28,9 @@ MonoBehaviour:
   reputationReward: 25
   reputationPenalty: 15
   rewardGold: 100
-  timeLimit: 600
+  timeLimit: 0
+  offerHour: 8
+  deadlineHour: 20
+  customerName: "Лекарь"
   requiredFlags: []
   nextQuest: {fileID: 11400000, guid: bf760ec9ea64f8744a43ca422f1dfa0f, type: 2}

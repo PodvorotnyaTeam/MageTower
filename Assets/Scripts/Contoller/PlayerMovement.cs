@@ -51,6 +51,9 @@ public class PlayerMovement : MonoBehaviour
 
     void Update()
     {
+        if (EnchantingStation.IsTracing)
+            return;
+
         Application.targetFrameRate = framerate;
         isGrounded = playerStateController.isGrounded;
         isCoyoteTimeActive = playerStateController.isCayoteTimeActive;

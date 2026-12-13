@@ -12,6 +12,7 @@ public class PlayerInputHandler : MonoBehaviour
 
     // True while the inventory or the journal is open.
     public static bool fromInventory = false;
+    public static bool IsJournalOpen { get; private set; }
 
     private Control control;
 
@@ -44,7 +45,8 @@ public class PlayerInputHandler : MonoBehaviour
     }
 
     // While a shop book is open its own UI handles the keys (this check came with the old Input.cs).
-    private static bool ShopBookOpen => MageTower.Shop.BookStation.IsAnyBookOpen;
+    private static bool ShopBookOpen => MageTower.Shop.BookStation.IsAnyBookOpen ||
+        EnchantingStation.IsTracing || WorkshopPanel.IsOpen;
 
     private void OnPausePressed(InputAction.CallbackContext ctx)
     {
@@ -104,6 +106,8 @@ public class PlayerInputHandler : MonoBehaviour
     private void OpenMagazine()
     {
         panelMagazine.SetActive(true);
+        if (!panelMagazine.TryGetComponent<WorkshopJournal>(out _))
+            panelMagazine.AddComponent<WorkshopJournal>();
         UpdateOpenState();
     }
 
@@ -115,7 +119,8 @@ public class PlayerInputHandler : MonoBehaviour
 
     private void UpdateOpenState()
     {
-        fromInventory = panelInventory.activeSelf || panelMagazine.activeSelf;
+        IsJournalOpen = panelMagazine.activeSelf;
+        fromInventory = panelInventory.activeSelf || IsJournalOpen;
     }
 
     // Called by UI buttons.

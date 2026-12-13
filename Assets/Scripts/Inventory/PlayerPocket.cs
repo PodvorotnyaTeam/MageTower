@@ -27,7 +27,8 @@ public class PlayerPocket : MonoBehaviour
             return;
 
         // The inventory, the journal or a shop book is open: the keys belong to the UI.
-        if (PlayerInputHandler.fromInventory || MageTower.Shop.BookStation.IsAnyBookOpen)
+        if (PlayerInputHandler.fromInventory || MageTower.Shop.BookStation.IsAnyBookOpen ||
+            EnchantingStation.IsTracing || WorkshopPanel.IsOpen)
             return;
 
         PrepareHotbar();

@@ -9,6 +9,7 @@ public class QuestManager : MonoBehaviour
 
     public List<QuestInstance> activeQuests = new();
     public List<QuestInstance> completedQuests = new();
+    public List<QuestInstance> failedOrders = new();
 
     public event Action<QuestInstance> OnQuestAdded;
     public event Action<QuestInstance> OnQuestUpdated;
@@ -49,7 +50,10 @@ public class QuestManager : MonoBehaviour
                     isCompleted = false
                 })
                 .ToList(),
-            startTime = Time.time
+            startTime = Time.time,
+            dueAt = data.IsScheduled && TimeManager.Instance != null
+                ? TimeManager.Instance.CurrentDay * 1440 + data.deadlineHour * 60 : 0,
+            customerItemKey = data.customerItem == null ? null : Guid.NewGuid().ToString("N")
         };
 
         activeQuests.Add(quest);
@@ -92,6 +96,7 @@ public class QuestManager : MonoBehaviour
         completedQuests.Add(quest);
 
         quest.state = QuestState.Completed;
+        quest.completedDay = TimeManager.Instance != null ? TimeManager.Instance.CurrentDay : 1;
 
         Debug.Log($"Quest completed: {questID}");
 
@@ -149,7 +154,16 @@ public class QuestManager : MonoBehaviour
 
     public void FailQuest(QuestInstance quest)
     {
-        activeQuests.Remove(quest);
+        if (!activeQuests.Remove(quest))
+            return;
+
+        quest.state = QuestState.Failed;
+        if (quest.data.IsScheduled && TimeManager.Instance != null)
+        {
+            quest.completedDay = quest.dueAt > 0 ? quest.dueAt / 1440 : TimeManager.Instance.Workday;
+            failedOrders.RemoveAll(order => order.completedDay < quest.completedDay - 1);
+            failedOrders.Add(quest);
+        }
 
         ReputationManager.Instance.AddReputation(
             quest.data.faction,
