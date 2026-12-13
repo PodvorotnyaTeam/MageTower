@@ -20,6 +20,15 @@ public class QuestData : ScriptableObject
 
     public float timeLimit;
 
+    [Header("Scheduled workshop order")]
+    [Range(0, 23)] public int offerHour;
+    [Range(0, 23)] public int deadlineHour;
+    public GameObject customerItem;
+    public QuestData extraOrder;
+    public string customerName;
+    [TextArea] public string workshopInstructions;
+    public bool IsScheduled => deadlineHour > offerHour;
+
     public List<string> requiredFlags;
 
     [Tooltip("Quest that arrives with a new visitor after this one is handed in. Optional.")]

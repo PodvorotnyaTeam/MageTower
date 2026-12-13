@@ -12,6 +12,7 @@ public static class PocketState
     {
         public bool isPotion;
         public string questItemId;
+        public string customerItemKey;
         public string rarity;   // "Rare", "Epic" or null for a common potion
         public object enchant;  // EnchantableItem.SavedState
     }
@@ -25,6 +26,8 @@ public static class PocketState
 
         if (enchantable != null)
             payload.enchant = enchantable.CaptureState();
+        if (item.TryGetComponent(out QuestItem questItem))
+            payload.customerItemKey = questItem.customerItemKey;
 
         // Potions carry their rarity as an active child under "Rarity".
         Transform rarity = item.transform.Find("Rarity");
@@ -43,7 +46,7 @@ public static class PocketState
             }
         }
 
-        return payload.isPotion || payload.enchant != null ? payload : null;
+        return payload.isPotion || payload.enchant != null || !string.IsNullOrEmpty(payload.customerItemKey) ? payload : null;
     }
 
     public static void Restore(GameObject item, object saved)
@@ -52,6 +55,9 @@ public static class PocketState
 
         if (payload == null)
             return;
+
+        if (!string.IsNullOrEmpty(payload.customerItemKey) && item.TryGetComponent(out QuestItem customerItem))
+            customerItem.customerItemKey = payload.customerItemKey;
 
         if (payload.isPotion)
         {

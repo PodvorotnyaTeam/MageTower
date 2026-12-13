@@ -32,7 +32,13 @@ public class QuestCraftingBridge : MonoBehaviour
         GameEvents.OnItemEnchanted -= HandleItemEnchanted;
     }
 
-    private void Update()
+    private void Update() => ExpireOrders();
+
+    public void ExpireOrders() => ExpireOrders(false);
+
+    public void CloseShift() => ExpireOrders(true);
+
+    private void ExpireOrders(bool closingShift)
     {
         if (questManager == null)
             questManager = QuestManager.Instance;
@@ -42,12 +48,15 @@ public class QuestCraftingBridge : MonoBehaviour
 
         foreach (var quest in questManager.activeQuests.ToList())
         {
-            if (quest.data == null || quest.data.timeLimit <= 0f)
+            if (quest.data == null)
                 continue;
 
             // QuestData.timeLimit is measured in real seconds in the current
             // quest prototype (QuestInstance.startTime uses Time.time).
-            if (Time.time - quest.startTime < quest.data.timeLimit)
+            bool expired = closingShift && quest.data.IsScheduled || (quest.dueAt > 0
+                ? TimeManager.Instance != null && TimeManager.Instance.AbsoluteMinute >= quest.dueAt
+                : quest.data.timeLimit > 0f && Time.time - quest.startTime >= quest.data.timeLimit);
+            if (!expired)
                 continue;
 
             string failedQuestID = quest.data.id;
@@ -62,26 +71,12 @@ public class QuestCraftingBridge : MonoBehaviour
         AdvanceObjectives(ObjectiveType.CraftPotion, potionID, amount);
     }
 
-    private void HandleItemEnchanted(string itemID, string symbolID)
+    private void HandleItemEnchanted(EnchantableItem item)
     {
-        AdvanceObjectives(ObjectiveType.EnchantItem, itemID, 1);
+        AdvanceObjectives(ObjectiveType.EnchantItem, item.ItemID, 1, item.GetComponent<QuestItem>());
     }
 
-    private static bool EffectRequirementMet(QuestObjectiveData objective, ObjectiveType type, string targetID)
-    {
-        if (type != ObjectiveType.EnchantItem || string.IsNullOrEmpty(objective.requiredEffect))
-            return true;
-
-        foreach (var item in FindObjectsByType<EnchantableItem>(FindObjectsSortMode.None))
-        {
-            if (item.ItemID == targetID && EnchantingService.ItemHasEffect(item, objective.requiredEffect))
-                return true;
-        }
-
-        return false;
-    }
-
-    private void AdvanceObjectives(ObjectiveType type, string targetID, int amount)
+    private void AdvanceObjectives(ObjectiveType type, string targetID, int amount, QuestItem item = null)
     {
         if (questManager == null)
             questManager = QuestManager.Instance;
@@ -102,7 +97,7 @@ public class QuestCraftingBridge : MonoBehaviour
                     objective.data.type != type ||
                     objective.data.targetID != targetID ||
                     objective.isCompleted ||
-                    !EffectRequirementMet(objective.data, type, targetID))
+                    (type == ObjectiveType.EnchantItem && !QuestItemHandIn.MatchesOrder(quest, item, objective.data)))
                     continue;
 
                 objective.currentAmount = Mathf.Min(
@@ -126,7 +121,7 @@ public class QuestCraftingBridge : MonoBehaviour
             // The original NPC leaves after accepting an order. Spawn the
             // return visit when the requested potion has been crafted.
             if (autoSpawnReturnNpc && NPCManager.Instance != null)
-                NPCManager.Instance.SpawnNPC(quest.data);
+                NPCManager.Instance.RequestReturn(quest.data);
         }
     }
 }

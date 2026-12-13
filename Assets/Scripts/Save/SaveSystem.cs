@@ -10,7 +10,7 @@ using UnityEngine.SceneManagement;
 /// goals and the time left), the hotbar and the inventory (with enchantments and potion rarity) and
 /// where the player stands.
 ///
-/// Not saved: loose items lying around and what is in the cauldron; they start as in a new scene.
+/// Loose customer items are restored on the workbench. Other loose items and the cauldron reset.
 ///
 /// The game is saved when the pause menu opens, when the player goes to the menu, when an order is
 /// handed in or fails, and when the game quits. "Play" in the menu continues the save if there is one,
@@ -75,15 +75,7 @@ public static class SaveSystem
         try
         {
             SaveData data = Collect(quests, time);
-            string temp = FilePath + ".tmp";
-
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-            File.WriteAllText(temp, JsonUtility.ToJson(data, true));
-
-            if (File.Exists(FilePath))
-                File.Delete(FilePath);
-
-            File.Move(temp, FilePath);
+            Write(data, FilePath);
             Debug.Log($"[Save] Saved: day {data.day} {data.hour:00}:{data.minute:00}, {data.quests.Count} quests.");
             return true;
         }
@@ -92,6 +84,17 @@ public static class SaveSystem
             Debug.LogError($"[Save] Save failed: {e.Message}");
             return false;
         }
+    }
+
+    private static void Write(SaveData data, string path)
+    {
+        string temp = path + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        File.WriteAllText(temp, JsonUtility.ToJson(data, true));
+        if (File.Exists(path))
+            File.Replace(temp, path, null);
+        else
+            File.Move(temp, path);
     }
 
     private static SaveData Collect(QuestManager quests, TimeManager time)
@@ -104,6 +107,10 @@ public static class SaveSystem
             hour = time.CurrentHour,
             minute = time.CurrentMinute
         };
+
+        NPCManager.Instance?.CaptureSchedule(data);
+        foreach (EnchantSupply supply in UnityEngine.Object.FindObjectsByType<EnchantSupply>(FindObjectsSortMode.None))
+            supply.Capture(data);
 
         if (ReputationManager.Instance != null)
         {
@@ -120,6 +127,9 @@ public static class SaveSystem
         foreach (QuestInstance quest in quests.completedQuests)
             AddQuest(data, quest, "Completed");
 
+        foreach (QuestInstance quest in quests.failedOrders)
+            AddQuest(data, quest, "Failed");
+
         Inventory inventory = Inventory.Instance;
 
         if (inventory != null)
@@ -135,7 +145,8 @@ public static class SaveSystem
 
         if (player != null)
         {
-            Vector3 position = player.transform.root.position;
+            data.playerLayout = GetPlayerLayout();
+            Vector3 position = GetSavedPlayerTransform(player, data.playerLayout).position;
             data.playerPosition = new[] { position.x, position.y, position.z };
         }
 
@@ -152,8 +163,15 @@ public static class SaveSystem
             id = quest.data.id,
             state = state,
             elapsed = Mathf.Max(0f, Time.time - quest.startTime),
-            readyToTurnIn = quest.readyToTurnIn
+            readyToTurnIn = quest.readyToTurnIn,
+            dueAt = quest.dueAt,
+            completedDay = quest.completedDay,
+            customerItemKey = quest.customerItemKey
         };
+
+        QuestItem customerItem = QuestItemHandIn.FindCustomerItem(quest.customerItemKey);
+        if (customerItem != null)
+            saved.looseCustomerItem = PayloadToSave(PocketState.Capture(customerItem.gameObject));
 
         foreach (ObjectiveInstance objective in quest.objectives)
         {
@@ -180,7 +198,11 @@ public static class SaveSystem
         if (state == null)
             return null;
 
-        var saved = new PayloadSave { isPotion = state.isPotion, questItemId = state.questItemId, rarity = state.rarity };
+        var saved = new PayloadSave
+        {
+            isPotion = state.isPotion, questItemId = state.questItemId, rarity = state.rarity,
+            customerItemKey = state.customerItemKey
+        };
         var enchant = state.enchant as EnchantableItem.SavedState;
 
         if (enchant != null)
@@ -206,13 +228,14 @@ public static class SaveSystem
     {
         // JsonUtility cannot write null: a plain item comes back as an empty payload, which must stay null
         // (an item with a payload never stacks)
-        if (saved == null || (!saved.isPotion && !saved.hasEnchant))
+        if (saved == null || (!saved.isPotion && !saved.hasEnchant && string.IsNullOrEmpty(saved.customerItemKey)))
             return null;
 
         var state = new PocketState.Payload
         {
             isPotion = saved.isPotion,
             questItemId = saved.questItemId,
+            customerItemKey = saved.customerItemKey,
             rarity = string.IsNullOrEmpty(saved.rarity) ? null : saved.rarity
         };
 
@@ -273,10 +296,11 @@ public static class SaveSystem
     internal static void ApplySaved()
     {
         SaveData data = Read();
-        PendingLoad = false;
-
         if (data == null)
+        {
+            PendingLoad = false;
             return;
+        }
 
         if (TimeManager.Instance != null)
             TimeManager.Instance.SetTime(data.day, data.hour, data.minute);
@@ -284,8 +308,13 @@ public static class SaveSystem
         ApplyReputation(data);
         ApplyQuests(data);
         ApplyInventory(data);
+        foreach (EnchantSupply supply in UnityEngine.Object.FindObjectsByType<EnchantSupply>(FindObjectsSortMode.None))
+            supply.Restore(data);
         ApplyPlayer(data);
-        RestoreVisitor();
+        UnityEngine.Object.FindFirstObjectByType<QuestCraftingBridge>()?.ExpireOrders();
+        RestoreCustomerItems(data);
+        NPCManager.Instance?.RestoreSchedule(data);
+        PendingLoad = false;
 
         Debug.Log($"[Save] Loaded: day {data.day} {data.hour:00}:{data.minute:00}, {data.quests.Count} quests.");
     }
@@ -317,6 +346,7 @@ public static class SaveSystem
 
         quests.activeQuests.Clear();
         quests.completedQuests.Clear();
+        quests.failedOrders.Clear();
 
         foreach (QuestSave saved in data.quests)
         {
@@ -329,13 +359,18 @@ public static class SaveSystem
             }
 
             bool completed = saved.state == "Completed";
+            bool failed = saved.state == "Failed";
 
             var quest = new QuestInstance
             {
                 data = definition,
-                state = completed ? QuestState.Completed : QuestState.Active,
+                state = completed ? QuestState.Completed : failed ? QuestState.Failed : QuestState.Active,
                 readyToTurnIn = saved.readyToTurnIn,
                 startTime = Time.time - saved.elapsed,
+                dueAt = saved.dueAt > 0 || !definition.IsScheduled ? saved.dueAt :
+                    data.day * 1440 + definition.deadlineHour * 60,
+                completedDay = saved.completedDay,
+                customerItemKey = saved.customerItemKey,
                 objectives = new List<ObjectiveInstance>()
             };
 
@@ -356,6 +391,8 @@ public static class SaveSystem
 
             if (completed)
                 quests.completedQuests.Add(quest);
+            else if (failed)
+                quests.failedOrders.Add(quest);
             else
                 quests.activeQuests.Add(quest);
         }
@@ -389,16 +426,17 @@ public static class SaveSystem
     {
         PlayerInteractor player = UnityEngine.Object.FindFirstObjectByType<PlayerInteractor>();
 
-        if (player == null || data.playerPosition == null || data.playerPosition.Length != 3)
+        if (player == null || data.playerPosition == null || data.playerPosition.Length != 3 ||
+            (data.playerLayout ?? string.Empty) != GetPlayerLayout())
             return;
 
-        Transform root = player.transform.root;
-        CharacterController[] controllers = root.GetComponentsInChildren<CharacterController>();
+        Transform target = GetSavedPlayerTransform(player, data.playerLayout);
+        CharacterController[] controllers = target.GetComponentsInChildren<CharacterController>();
 
         foreach (CharacterController controller in controllers)
             controller.enabled = false;
 
-        root.position = new Vector3(data.playerPosition[0], data.playerPosition[1], data.playerPosition[2]);
+        target.position = new Vector3(data.playerPosition[0], data.playerPosition[1], data.playerPosition[2]);
 
         foreach (CharacterController controller in controllers)
             controller.enabled = true;
@@ -411,47 +449,49 @@ public static class SaveSystem
             movement.playerVelocity = Vector3.zero;
     }
 
+    private static string GetPlayerLayout()
+    {
+        return UnityEngine.Object.FindFirstObjectByType<WorkshopBed>() != null ? WorkshopBed.SaveLayout : string.Empty;
+    }
+
+    private static Transform GetSavedPlayerTransform(PlayerInteractor player, string layout)
+    {
+        return layout == WorkshopBed.SaveLayout ? player.transform : player.transform.root;
+    }
+
     /// <summary>
     /// Who is at the counter follows from the quests: the visitor with the finished order, or, when
     /// nothing is going on, the next order of the chain. A game with no quests yet keeps the first visitor.
     /// </summary>
-    private static void RestoreVisitor()
+    private static void RestoreCustomerItems(SaveData data)
     {
         QuestManager quests = QuestManager.Instance;
-        NPCManager visitors = NPCManager.Instance;
-
-        if (quests == null || visitors == null)
+        if (quests == null)
             return;
-
-        if (quests.activeQuests.Count == 0 && quests.completedQuests.Count == 0)
-            return;
-
-        // the first visitor was already sent in when the scene started
-        foreach (NPCController visitor in UnityEngine.Object.FindObjectsByType<NPCController>(FindObjectsSortMode.None))
-            UnityEngine.Object.Destroy(visitor.gameObject);
-
-        QuestInstance finished = quests.activeQuests.Find(q => q.readyToTurnIn);
-
-        if (finished != null)
+        foreach (QuestInstance quest in quests.activeQuests)
         {
-            visitors.SpawnNPC(finished.data);
-            return;
-        }
-
-        if (quests.activeQuests.Count > 0)
-            return;
-
-        foreach (QuestInstance done in quests.completedQuests)
-        {
-            QuestData next = done.data.nextQuest;
-
-            if (next != null && !quests.IsQuestCompleted(next.id) && !quests.HasQuest(next.id))
+            if (quest.data.customerItem == null)
+                continue;
+            QuestSave saved = data.quests.Find(order => order.id == quest.data.id && order.state == "Active");
+            object state = PayloadFromSave(saved?.looseCustomerItem);
+            if (string.IsNullOrEmpty(quest.customerItemKey))
+                quest.customerItemKey = Guid.NewGuid().ToString("N");
+            GameObject restored = QuestItemHandIn.RestoreCustomerItem(quest, state);
+            if (restored != null && quest.readyToTurnIn)
             {
-                visitors.SpawnNPC(next);
-                return;
+                foreach (ObjectiveInstance objective in quest.objectives)
+                {
+                    if (objective.data.type != ObjectiveType.EnchantItem ||
+                        QuestItemHandIn.MatchesOrder(quest, restored.GetComponent<QuestItem>(), objective.data))
+                        continue;
+                    quest.readyToTurnIn = false;
+                    objective.currentAmount = 0;
+                    objective.isCompleted = false;
+                }
             }
         }
     }
+
 }
 
 /// <summary>Finds quests, factions and enchantment assets by the id a save file stores (they live in Resources).</summary>

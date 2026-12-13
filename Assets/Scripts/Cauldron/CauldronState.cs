@@ -25,6 +25,11 @@ public class CauldronState : MonoBehaviour
     [SerializeField]
     private Bucket_behavior bucket_Behavior;
 
+    [Header("Ingredient intake")]
+    [SerializeField] private Transform waterSurface;
+    [SerializeField, Min(0.05f)] private float mouthRadius = 0.36f;
+    [SerializeField, Min(0.05f)] private float maxFloatingSize = 0.19f;
+
     [Header("Анимация перемешивания")]
     [Tooltip("Компонент Animator ложки (если не назначен в инспекторе, ищется автоматически на объекте Spoon)")]
     [SerializeField]
@@ -37,12 +42,33 @@ public class CauldronState : MonoBehaviour
     public bool fireIsLit = false;
     bool isThereIngredient = false;
     private bool isBrewing = false;
-    private int k = 0;
-    private int f = 0;
+    private bool IsHeated => campfire != null && campfire.state != null && campfire.state.isCampfireLit;
+
+    private const float EntryDuration = 0.28f;
+    private const float SinkDuration = 0.22f;
+    private readonly List<FloatingIngredient> floatingIngredients = new();
+    private int nextFloatingSlot;
+
+    private class FloatingIngredient
+    {
+        public IngridientStats Stats;
+        public Vector3 EntryPosition;
+        public Vector3 EntryScale;
+        public Vector3 CenterOffset;
+        public float ScaleFactor;
+        public float Angle;
+        public float EntryElapsed;
+    }
 
     private void OnDisable()
     {
         isBrewing = false;
+        foreach (var item in floatingIngredients)
+        {
+            if (item.Stats != null)
+                Destroy(item.Stats.gameObject);
+        }
+        floatingIngredients.Clear();
     }
 
     public void Awake()
@@ -177,45 +203,134 @@ public class CauldronState : MonoBehaviour
 
     public void Update()
     {
-        if (ingridientsInCauldron.Count >= 1)
+        bool cooking = cauldronIsFull && IsHeated;
+        for (int i = 0; i < floatingIngredients.Count; i++)
         {
-            List<GameObject> tempGameObjects = new List<GameObject>(ingridientsInCauldron);
-            foreach (GameObject ingridient in tempGameObjects)
-            {
-                if (campfire.state.isCampfireLit && cauldronIsFull)
-                {
-                    ingridient.GetComponent<IngridientStats>().cookingTIMER += Time.deltaTime;
-                    if (ingridient.GetComponent<IngridientStats>().cookingTIMER >= ingridient.GetComponent<IngridientStats>().ingridient.cookingTime)
-                    {
-                        for (int i = 0; i < 9; i++)
-                        {
-                            attributesInCauldron[i] += ingridient.GetComponent<IngridientStats>().ingridient.attributes[i];
-                            attributesInCauldron[i] = Math.Clamp(attributesInCauldron[i], -10, 10);
-                        }
-                        ingridientsInCauldron.Remove(ingridient);
-                        Destroy(ingridient);
-                        isThereIngredient = true;
-                    }
-                }
-            }
+            var item = floatingIngredients[i];
+            if (item.Stats == null || UpdateFloatingIngredient(item, cooking))
+                floatingIngredients.RemoveAt(i--);
+        }
+
+        if (!cooking)
+            return;
+
+        for (int i = 0; i < ingridientsInCauldron.Count; i++)
+        {
+            var item = ingridientsInCauldron[i];
+            if (item == null || CookIngredient(item.GetComponent<IngridientStats>()))
+                ingridientsInCauldron.RemoveAt(i--);
         }
     }
 
     public void OnTriggerEnter(Collider other)
     {
-        ingridientsInCauldron.Add(other.gameObject);
-        Debug.Log("В котёл помещён" +  other.name);
+        if (waterSurface != null)
+        {
+            OnTriggerStay(other);
+            return;
+        }
+
+        if (other.TryGetComponent<IngridientStats>(out _) && !ingridientsInCauldron.Contains(other.gameObject))
+            ingridientsInCauldron.Add(other.gameObject);
     }
 
     public void OnTriggerExit(Collider other)
     {
-        ingridientsInCauldron.Remove(other.gameObject);
-        Debug.Log("Из котла был удалён" + other.name);
+        if (waterSurface == null)
+            ingridientsInCauldron.Remove(other.gameObject);
     }
 
-    private void RIUpdater()
+    private void OnTriggerStay(Collider other)
     {
+        var body = other.attachedRigidbody;
+        if (waterSurface == null || body == null || !body.useGravity)
+            return;
 
+        Vector3 offset = body.worldCenterOfMass - waterSurface.position;
+        if (offset.y >= -0.23f && offset.y <= 0.76f &&
+            new Vector2(offset.x, offset.z).sqrMagnitude <= mouthRadius * mouthRadius)
+            DepositIngredient(body);
+    }
+
+    public bool CanDepositFromAim(Rigidbody body, Ray ray, float unobstructedDistance)
+    {
+        if (waterSurface == null || !cauldronIsFull || isBrewing || ray.direction.y >= 0f ||
+            (body.worldCenterOfMass - waterSurface.position).sqrMagnitude > 1.6f * 1.6f)
+            return false;
+
+        var waterPlane = new Plane(Vector3.up, waterSurface.position);
+        if (!waterPlane.Raycast(ray, out float distance) || distance >= unobstructedDistance)
+            return false;
+
+        return (ray.GetPoint(distance) - waterSurface.position).sqrMagnitude <= mouthRadius * mouthRadius;
+    }
+
+    public void DepositIngredient(Rigidbody body)
+    {
+        if (waterSurface == null || !cauldronIsFull || isBrewing || body.isKinematic ||
+            !body.TryGetComponent<IngridientStats>(out var ingredient) || ingredient.ingridient == null)
+            return;
+
+        var item = body.transform;
+        var bounds = new Bounds(body.worldCenterOfMass, Vector3.zero);
+        foreach (var renderer in item.GetComponentsInChildren<Renderer>())
+        {
+            if (renderer.enabled)
+                bounds.Encapsulate(renderer.bounds);
+        }
+        float scale = Mathf.Min(1f, maxFloatingSize / Mathf.Max(0.01f, bounds.size.magnitude));
+        floatingIngredients.Add(new FloatingIngredient
+        {
+            Stats = ingredient,
+            EntryPosition = item.position,
+            EntryScale = item.localScale,
+            CenterOffset = bounds.center - item.position,
+            ScaleFactor = scale,
+            Angle = (nextFloatingSlot++ % 100) * 2.399963f
+        });
+
+        body.collisionDetectionMode = CollisionDetectionMode.Discrete;
+        body.interpolation = RigidbodyInterpolation.None;
+        body.isKinematic = true;
+        body.detectCollisions = false;
+    }
+
+    private bool UpdateFloatingIngredient(FloatingIngredient item, bool cooking)
+    {
+        item.EntryElapsed += Time.deltaTime;
+        bool atSurface = item.EntryElapsed >= EntryDuration;
+        if (atSurface && cooking && CookIngredient(item.Stats))
+            return true;
+
+        float entry = Mathf.SmoothStep(0f, 1f, item.EntryElapsed / EntryDuration);
+        float remaining = item.Stats.ingridient.cookingTime - item.Stats.cookingTIMER;
+        float sink = atSurface && cooking ? 1f - Mathf.Clamp01(remaining / SinkDuration) : 0f;
+        float angle = item.Angle + Time.time * 0.7f;
+        Vector3 offset = new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) * (mouthRadius * 0.62f);
+        offset.y = 0.024f + 0.017f * Mathf.Sin(Time.time * 5f + item.Angle) - sink * 0.12f;
+
+        var visual = item.Stats.transform;
+        float scale = Mathf.Lerp(1f, item.ScaleFactor, entry);
+        visual.localScale = item.EntryScale * (scale * (1f - 0.55f * sink));
+        Vector3 surfacePosition = waterSurface.position + offset - item.CenterOffset * item.ScaleFactor;
+        visual.position = Vector3.Lerp(item.EntryPosition, surfacePosition, entry);
+        return false;
+    }
+
+    private bool CookIngredient(IngridientStats ingredient)
+    {
+        ingredient.cookingTIMER += Time.deltaTime;
+        if (ingredient.cookingTIMER < ingredient.ingridient.cookingTime)
+            return false;
+
+        for (int i = 0; i < attributesInCauldron.Count; i++)
+        {
+            attributesInCauldron[i] = Math.Clamp(
+                attributesInCauldron[i] + ingredient.ingridient.attributes[i], -10, 10);
+        }
+        Destroy(ingredient.gameObject);
+        isThereIngredient = true;
+        return true;
     }
 
     public void RecipeMatcher()
@@ -270,14 +385,19 @@ public class CauldronState : MonoBehaviour
 
     public void Brew()
     {
-        // Не запускаем повторно, если варка уже идёт
-        if (isBrewing) return;
+        if (isBrewing)
+            return;
 
-        // brew only when something has dissolved in the cauldron (the flag is set when an ingredient dissolves)
-        if (isThereIngredient)
+        string hint = !cauldronIsFull ? "Наполни котёл водой. Держи R с ведром над чашей." :
+            !IsHeated ? "Разожги очаг. Положи три полена и поднеси петарду." :
+            floatingIngredients.Count > 0 || ingridientsInCauldron.Count > 0 ? "Подожди, пока ингредиенты растворятся." :
+            !isThereIngredient ? "Добавь ингредиенты в котёл." : null;
+        if (hint != null)
         {
-            StartCoroutine(BrewRoutine());
+            FindFirstObjectByType<QuestTextUI>()?.ShowStatus(hint);
+            return;
         }
+        StartCoroutine(BrewRoutine());
     }
 
     private IEnumerator BrewRoutine()
@@ -363,16 +483,10 @@ public class CauldronState : MonoBehaviour
         }
         bucket_Behavior.ResetWaterLLevels();
 
-        f += 1;
-        if (f > 2)
-        {
-            campfire.HardReset();
-        }
-        else campfire.SoftReset();
         tempRecipes = new List<Recipes>(recipes);
         attributesInCauldron = new List<int> { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         ingridientsInCauldron.Clear();
-        k = 0;
+        nextFloatingSlot = 0;
         isThereIngredient = false;
     }
 }

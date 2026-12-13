@@ -12,6 +12,9 @@ public class SaveData
     public int day;
     public int hour;
     public int minute;
+    public int deferredOrderDay;
+    public List<string> deferredOrders = new List<string>();
+    public List<EnchantSupplySave> enchantSupplies = new List<EnchantSupplySave>();
 
     public List<ReputationSave> reputation = new List<ReputationSave>();
     public List<QuestSave> quests = new List<QuestSave>();
@@ -20,6 +23,15 @@ public class SaveData
     public List<SlotSave> inventory = new List<SlotSave>();
 
     public float[] playerPosition;
+    public string playerLayout;
+}
+
+[Serializable]
+public class EnchantSupplySave
+{
+    public int itemId;
+    public int day;
+    public int remaining;
 }
 
 [Serializable]
@@ -36,6 +48,10 @@ public class QuestSave
     public string state;            // "Active" or "Completed"
     public float elapsed;           // seconds since the quest was taken (for the time limit)
     public bool readyToTurnIn;
+    public int dueAt;
+    public int completedDay;
+    public string customerItemKey;
+    public PayloadSave looseCustomerItem;
     public List<ObjectiveSave> objectives = new List<ObjectiveSave>();
 }
 
@@ -60,6 +76,7 @@ public class PayloadSave
 {
     public bool isPotion;
     public string questItemId;
+    public string customerItemKey;
     public string rarity;
 
     public bool hasEnchant;

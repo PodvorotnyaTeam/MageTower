@@ -12,6 +12,8 @@ public class QuestTextUI : MonoBehaviour
     [SerializeField] private bool showWhenThereIsNoActiveQuest = true;
     [SerializeField] private float refreshInterval = 0.2f;
 
+    [SerializeField] private WorkshopBed workshopBed;
+
     private float nextRefreshTime;
     private string statusMessage = string.Empty;
 
@@ -62,7 +64,18 @@ public class QuestTextUI : MonoBehaviour
 
     private void HandlePotionCrafted(string potionID, int amount)
     {
-        statusMessage = $"\u0421\u043e\u0437\u0434\u0430\u043d\u043e: {potionID}";
+        statusMessage = potionID switch
+        {
+            "Heal_Potion" => "Лечебное зелье готово.",
+            "Stamina_Potion" => "Зелье бодрости готово.",
+            _ => $"Создано: {potionID}"
+        };
+        Refresh();
+    }
+
+    public void ShowStatus(string message)
+    {
+        statusMessage = message;
         Refresh();
     }
 
@@ -70,17 +83,17 @@ public class QuestTextUI : MonoBehaviour
     {
         if (questText == null)
             return;
+        questText.enabled = !PlayerInputHandler.IsJournalOpen && !WorkshopPanel.IsOpen;
 
         QuestManager questManager = QuestManager.Instance;
-        QuestInstance quest = questManager == null
-            ? null
-            : questManager.activeQuests.FirstOrDefault(q =>
-                q != null && q.data != null && q.state == QuestState.Active);
+        QuestInstance quest = questManager?.activeQuests
+            .Where(q => q != null && q.data != null && q.state == QuestState.Active)
+            .OrderByDescending(q => q.data.customerItem != null).FirstOrDefault();
 
         if (quest == null)
         {
             questText.text = showWhenThereIsNoActiveQuest
-                ? "\u0410\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u0437\u0430\u043a\u0430\u0437\u043e\u0432 \u043d\u0435\u0442"
+                ? GetIdleText()
                 : string.Empty;
 
             if (!string.IsNullOrEmpty(statusMessage) && showWhenThereIsNoActiveQuest)
@@ -91,8 +104,27 @@ public class QuestTextUI : MonoBehaviour
 
         string text = $"{quest.data.title}\n";
 
-        if (!string.IsNullOrWhiteSpace(quest.data.description))
+        if (!string.IsNullOrWhiteSpace(quest.data.description) && quest.data.customerItem == null)
             text += $"{quest.data.description}\n";
+
+        bool isFirstOrder = workshopBed != null && workshopBed.IsFirstOrder(quest.data);
+        if (isFirstOrder)
+        {
+            string instructions = quest.readyToTurnIn
+                ? "Возьми зелье, подойди к посетителю и нажми E."
+                : "Свари лечебное зелье. Пошаговый рецепт в журнале (J).";
+            text += $"\n{instructions}\n";
+        }
+        else if (quest.data.customerItem != null)
+        {
+            text += quest.readyToTurnIn ? "Возьми светящийся меч клиента к стойке." :
+                "Меч клиента ждёт у стола зачарования. Шаги работы в журнале (J).";
+            text += "\n";
+        }
+        else if (!string.IsNullOrEmpty(quest.data.workshopInstructions))
+        {
+            text += quest.readyToTurnIn ? "\nОтнеси готовое зелье к стойке.\n" : "\nРецепт и шаги — в журнале (J).\n";
+        }
 
         foreach (ObjectiveInstance objective in quest.objectives)
         {
@@ -105,11 +137,15 @@ public class QuestTextUI : MonoBehaviour
             text += $"\n{marker} {objectiveName}: " +
                     $"{objective.currentAmount}/{objective.data.requiredAmount}";
 
-            if (!string.IsNullOrWhiteSpace(objective.data.targetID))
+            if (!isFirstOrder && objective.data.type == ObjectiveType.EnchantItem)
+                text += $" ({EnchantingStation.EffectName(objective.data.requiredEffect)})";
+            else if (!isFirstOrder && !quest.data.IsScheduled && !string.IsNullOrWhiteSpace(objective.data.targetID))
                 text += $" ({objective.data.targetID})";
         }
 
-        if (quest.data.timeLimit > 0f)
+        if (quest.dueAt > 0)
+            text += $"\nДо {quest.data.deadlineHour:00}:00";
+        else if (quest.data.timeLimit > 0f)
         {
             float remaining = Mathf.Max(
                 0f,
@@ -118,10 +154,30 @@ public class QuestTextUI : MonoBehaviour
             text += $"\n\n\u041e\u0441\u0442\u0430\u043b\u043e\u0441\u044c: {remaining:0.0} \u0441\u0435\u043a.";
         }
 
+        foreach (QuestInstance other in questManager.activeQuests.Where(q => q != quest))
+            text += $"\n\n{other.data.title} · {(other.readyToTurnIn ? "готов к сдаче" : "в работе")}" +
+                (other.data.IsScheduled ? $" · до {other.data.deadlineHour:00}:00" : string.Empty);
+
+        string counter = NPCManager.Instance?.CounterPrompt;
+        if (!string.IsNullOrEmpty(counter))
+            text += $"\n\n{counter}";
         if (!string.IsNullOrEmpty(statusMessage))
             text += $"\n\n{statusMessage}";
 
         questText.text = text;
+    }
+
+    private string GetIdleText()
+    {
+        if (workshopBed == null)
+            return "\u0410\u043a\u0442\u0438\u0432\u043d\u044b\u0445 \u0437\u0430\u043a\u0430\u0437\u043e\u0432 \u043d\u0435\u0442";
+        if (workshopBed.CanSleep)
+            return WorkshopBed.SleepPrompt;
+
+        if (workshopBed.HasFinishedFirstOrder)
+            return "E у доски рядом со стойкой — посмотреть свободные заказы. J — журнал.";
+
+        return WorkshopBed.OrderPrompt;
     }
 
     private string GetObjectiveName(ObjectiveType objectiveType)
@@ -130,6 +186,8 @@ public class QuestTextUI : MonoBehaviour
         {
             case ObjectiveType.CraftPotion:
                 return "\u0421\u0432\u0430\u0440\u0438\u0442\u044c \u0437\u0435\u043b\u044c\u0435";
+            case ObjectiveType.EnchantItem:
+                return "Зачаровать меч клиента";
             case ObjectiveType.CollectItem:
                 return "\u0421\u043e\u0431\u0440\u0430\u0442\u044c \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u044b";
             case ObjectiveType.TalkToNPC:

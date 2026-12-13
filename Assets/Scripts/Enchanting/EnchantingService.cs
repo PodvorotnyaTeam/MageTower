@@ -37,7 +37,7 @@ public static class EnchantingService
 
         item.RefreshVisual();
 
-        GameEvents.OnItemEnchanted?.Invoke(item.ItemID, symbol.id);
+        GameEvents.OnItemEnchanted?.Invoke(item);
 
         return true;
     }
