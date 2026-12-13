@@ -388,7 +388,7 @@ public class CauldronState : MonoBehaviour
         if (isBrewing)
             return;
 
-        string hint = !cauldronIsFull ? "Наполни котёл водой. Держи R с ведром над чашей." :
+        string hint = !cauldronIsFull ? "Наполни котёл водой. Зажми ПКМ и поверни ведро над чашей." :
             !IsHeated ? "Разожги очаг. Положи три полена и поднеси петарду." :
             floatingIngredients.Count > 0 || ingridientsInCauldron.Count > 0 ? "Подожди, пока ингредиенты растворятся." :
             !isThereIngredient ? "Добавь ингредиенты в котёл." : null;

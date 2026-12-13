@@ -45,6 +45,6 @@ public class CursorState : MonoBehaviour
         Cursor.visible = !locked;
 
         if (lookInput != null)
-            lookInput.enabled = locked;
+            lookInput.enabled = locked && !PlayerInteractor.IsRotatingHeldObject;
     }
 }

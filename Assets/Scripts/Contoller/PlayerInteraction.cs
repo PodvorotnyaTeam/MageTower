@@ -1,3 +1,4 @@
+using Unity.Cinemachine;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -19,21 +20,23 @@ public class PlayerInteractor : MonoBehaviour
     public Transform holdPoint;
 
     [Header("Rotating a held object")]
-    [Tooltip("Hold this key (or the right mouse button) to tip the held object forward, e.g. to pour the bucket.")]
-    public Key tiltKey = Key.R;
-    [Tooltip("How far the object tips forward while the key is held, in degrees.")]
-    public float maxTiltAngle = 110f;
-    [Tooltip("Degrees per second while the key is held.")]
-    public float tiltSpeed = 140f;
-    [Tooltip("Degrees per second when the key is released and the object straightens up.")]
-    public float straightenSpeed = 220f;
+    [Tooltip("Mouse sensitivity (degrees per pixel) while rotating a held object with right mouse button.")]
+    public float rotateSensitivity = 0.3f;
+    [Tooltip("Press this key while holding an object to smoothly reset its rotation back upright.")]
+    public Key resetRotationKey = Key.R;
+    [Tooltip("Degrees per second when resetting a held object back upright.")]
+    public float resetRotationSpeed = 360f;
     [Tooltip("How quickly the held object follows the wanted rotation.")]
     public float heldRotationSpeed = 8f;
     [Tooltip("Top spin of a held object, radians per second.")]
     public float maxHeldAngularSpeed = 10f;
-    [Tooltip("Lets a script (or a test) tip the held object without a key.")]
+    [Tooltip("How far the object tips forward when forceTilt is enabled (degrees).")]
+    public float maxTiltAngle = 110f;
+    [Tooltip("Lets a script (or a test) tip the held object without mouse input.")]
     public bool forceTilt;
-    private float tilt;
+    private Quaternion heldRotationOffset = Quaternion.identity;
+    private bool isResettingRotation;
+    private CinemachineInputAxisController lookInput;
 
     [SerializeField]
     InputActionReference interactAction;
@@ -51,6 +54,7 @@ public class PlayerInteractor : MonoBehaviour
     float currentHoldDistance = 1.5f;
 
     public IGrabbable HeldObject => heldObject;
+    public static bool IsRotatingHeldObject { get; private set; }
 
     // Lets go of the held object and hands it over (used to put it in the pocket).
     public GameObject ReleaseHeld()
@@ -69,6 +73,17 @@ public class PlayerInteractor : MonoBehaviour
     void Awake()
     {
         cam = Camera.main; // <-- КЛЮЧЕВО
+        lookInput = FindFirstObjectByType<CinemachineInputAxisController>();
+    }
+
+    void OnDisable()
+    {
+        SetRotatingHeldObject(false);
+    }
+
+    void OnDestroy()
+    {
+        SetRotatingHeldObject(false);
     }
 
     public void OnInteract()
@@ -283,7 +298,9 @@ public class PlayerInteractor : MonoBehaviour
         heldRb.linearDamping = 10f;
         heldRb.angularDamping = heldAngularDamping;
         heldRb.maxAngularVelocity = maxHeldAngularSpeed;
-        tilt = 0f;
+        heldRotationOffset = Quaternion.identity;
+        isResettingRotation = false;
+        SetRotatingHeldObject(false);
 
         currentHoldDistance = Vector3.Distance(
         cam.transform.position,
@@ -298,17 +315,26 @@ public class PlayerInteractor : MonoBehaviour
         holdPoint.localPosition = new Vector3(0f, 0f, currentHoldDistance);
     }
 
-    bool IsTiltPressed()
+    bool IsUiBlockingRotation()
     {
-        if (forceTilt)
-            return true;
+        return Time.timeScale <= 0f
+            || PlayerInputHandler.fromInventory
+            || EnchantingStation.IsTracing
+            || WorkshopPanel.IsOpen
+            || MageTower.Shop.BookStation.IsAnyBookOpen;
+    }
 
-        if (PlayerInputHandler.fromInventory)
-            return false;
+    void SetRotatingHeldObject(bool active)
+    {
+        IsRotatingHeldObject = active;
+        if (active)
+        {
+            if (lookInput == null)
+                lookInput = FindFirstObjectByType<CinemachineInputAxisController>();
 
-        bool key = Keyboard.current != null && Keyboard.current[tiltKey].isPressed;
-        bool button = Mouse.current != null && Mouse.current.rightButton.isPressed;
-        return key || button;
+            if (lookInput != null)
+                lookInput.enabled = false;
+        }
     }
 
     void Update()
@@ -320,17 +346,51 @@ public class PlayerInteractor : MonoBehaviour
             if (FindTarget(cam.ViewportPointToRay(new Vector3(.5f, .5f, 0f))) is NPCQuest order)
                 order.Defer();
         }
-        if (heldRb == null) return;
-        // Adjust hold distance with mouse scroll
-        float scrollInput = Mouse.current.scroll.ReadValue().y;
-        currentHoldDistance += scrollInput * holdAdjustSpeed * Time.deltaTime;
-        currentHoldDistance = Mathf.Clamp(currentHoldDistance, minHoldDistance, maxHoldDistance);
-        // Update hold point position based on current hold distance
-        holdPoint.localPosition = Vector3.forward * currentHoldDistance;
+        if (heldRb == null)
+        {
+            SetRotatingHeldObject(false);
+            return;
+        }
 
-        // Manual rotation: tip the object forward while the key is held, straighten it when released
-        bool pressed = IsTiltPressed();
-        tilt = Mathf.MoveTowards(tilt, pressed ? maxTiltAngle : 0f, (pressed ? tiltSpeed : straightenSpeed) * Time.deltaTime);
+        bool uiBlocked = IsUiBlockingRotation();
+        if (!uiBlocked && Mouse.current != null)
+        {
+            // Adjust hold distance with mouse scroll
+            float scrollInput = Mouse.current.scroll.ReadValue().y;
+            currentHoldDistance += scrollInput * holdAdjustSpeed * Time.deltaTime;
+            currentHoldDistance = Mathf.Clamp(currentHoldDistance, minHoldDistance, maxHoldDistance);
+            // Update hold point position based on current hold distance
+            holdPoint.localPosition = Vector3.forward * currentHoldDistance;
+        }
+
+        bool rotating = !uiBlocked && Mouse.current != null && Mouse.current.rightButton.isPressed;
+        SetRotatingHeldObject(rotating);
+
+        if (rotating)
+        {
+            isResettingRotation = false;
+            Vector2 mouseDelta = Mouse.current.delta.ReadValue();
+            if (mouseDelta.sqrMagnitude > 0f)
+            {
+                Quaternion yaw = Quaternion.AngleAxis(-mouseDelta.x * rotateSensitivity, Vector3.up);
+                Quaternion pitch = Quaternion.AngleAxis(mouseDelta.y * rotateSensitivity, Vector3.right);
+                heldRotationOffset = (yaw * pitch * heldRotationOffset).normalized;
+            }
+        }
+        else if (!uiBlocked && Keyboard.current != null && Keyboard.current[resetRotationKey].wasPressedThisFrame)
+        {
+            isResettingRotation = true;
+        }
+
+        if (isResettingRotation)
+        {
+            heldRotationOffset = Quaternion.RotateTowards(heldRotationOffset, Quaternion.identity, resetRotationSpeed * Time.deltaTime);
+            if (Quaternion.Angle(heldRotationOffset, Quaternion.identity) < 0.01f)
+            {
+                heldRotationOffset = Quaternion.identity;
+                isResettingRotation = false;
+            }
+        }
     }
     void FixedUpdate()
     {
@@ -339,7 +399,7 @@ public class PlayerInteractor : MonoBehaviour
         Vector3 dir = holdPoint.position - heldRb.position;
         heldRb.linearVelocity = Vector3.ClampMagnitude(dir * 20f, maxHoldSpeed);
 
-        // Turn towards the wanted rotation: upright, facing the way the player looks, tipped by 'tilt'.
+        // Turn towards the wanted rotation: facing the way the player looks, plus the held rotation offset.
         // The object follows smoothly instead of spinning when it bumps into something.
         Vector3 forward = cam.transform.forward;
         forward.y = 0f;
@@ -348,7 +408,10 @@ public class PlayerInteractor : MonoBehaviour
             forward = Vector3.forward;
 
         Quaternion heading = Quaternion.LookRotation(forward.normalized, Vector3.up);
-        Quaternion wanted = Quaternion.AngleAxis(tilt, heading * Vector3.right) * heading;
+        Quaternion offset = forceTilt
+            ? Quaternion.AngleAxis(maxTiltAngle, Vector3.right)
+            : heldRotationOffset;
+        Quaternion wanted = heading * offset;
 
         Quaternion delta = wanted * Quaternion.Inverse(heldRb.rotation);
         delta.ToAngleAxis(out float angle, out Vector3 axis);
@@ -356,7 +419,7 @@ public class PlayerInteractor : MonoBehaviour
         if (angle > 180f)
             angle -= 360f;
 
-        if (float.IsNaN(axis.x) || float.IsInfinity(axis.x) || Mathf.Abs(angle) < 0.01f)
+        if (float.IsNaN(axis.x) || float.IsInfinity(axis.x) || axis.sqrMagnitude < 0.0001f || Mathf.Abs(angle) < 0.01f)
             heldRb.angularVelocity = Vector3.zero;
         else
             heldRb.angularVelocity = Vector3.ClampMagnitude(axis * (angle * Mathf.Deg2Rad * heldRotationSpeed), maxHeldAngularSpeed);
@@ -368,7 +431,9 @@ public class PlayerInteractor : MonoBehaviour
         heldRb.linearDamping = savedLinearDamping;
         heldRb.angularDamping = savedAngularDamping;
         heldRb.maxAngularVelocity = savedMaxAngularVelocity;
-        tilt = 0f;
+        heldRotationOffset = Quaternion.identity;
+        isResettingRotation = false;
+        SetRotatingHeldObject(false);
 
         heldObject = null;
         heldRb = null;
