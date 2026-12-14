@@ -2,6 +2,10 @@ using UnityEngine;
 
 public class CampfireMehanic : MonoBehaviour
 {
+    private const int PlankLayer = 7;
+    private const int FireLayer = 8;
+    private const int MaxPlanks = 3;
+
     private bool threePlanksInPlace;
     private GameObject plank1;
     private GameObject plank2;
@@ -9,6 +13,8 @@ public class CampfireMehanic : MonoBehaviour
     private GameObject fire;
     private int k;
     public CampfireState state;
+
+    public int ActivePlankCount => k;
 
     public void Awake()
     {
@@ -20,61 +26,87 @@ public class CampfireMehanic : MonoBehaviour
         fire = transform.GetChild(3).gameObject;
         state = GetComponent<CampfireState>();
     }
+
     public void OnTriggerEnter(Collider other)
     {
-        if (other.gameObject.layer == 7 && !threePlanksInPlace)
-        {
-            Rigidbody body = other.attachedRigidbody;
-            if (body != null && !body.detectCollisions)
-                return;
-            GameObject plank = body != null ? body.gameObject : other.gameObject;
-            PlayerInteractor player = FindFirstObjectByType<PlayerInteractor>();
-            if (player?.HeldObject?.gameObject == plank)
-                player.ReleaseHeld();
-            if (body != null)
-                body.detectCollisions = false;
-            else
-                other.enabled = false;
-
-            k++;
-            switch (k)
-            {
-                case 1:
-                    plank1.SetActive(true);
-                    break;
-                case 2:
-                    plank2.SetActive(true);
-                    break;
-                case 3:
-                    plank3.SetActive(true);
-                    threePlanksInPlace = true;
-                    break;
-            }
-            Destroy(plank);
-        }
+        TryAddPlank(other);
         TryLight(other);
     }
 
-    private void OnTriggerStay(Collider other) => TryLight(other);
+    private void OnTriggerStay(Collider other)
+    {
+        TryAddPlank(other);
+        TryLight(other);
+    }
+
+    private void TryAddPlank(Collider other)
+    {
+        if (other.gameObject.layer != PlankLayer || k >= MaxPlanks || other.transform.IsChildOf(transform))
+            return;
+
+        Rigidbody body = other.attachedRigidbody;
+        if (body != null && !body.detectCollisions)
+            return;
+
+        GameObject plank = body != null ? body.gameObject : other.gameObject;
+        PlayerInteractor player = FindFirstObjectByType<PlayerInteractor>();
+        if (player?.HeldObject?.gameObject == plank)
+            player.ReleaseHeld();
+
+        if (body != null)
+            body.detectCollisions = false;
+        else
+            other.enabled = false;
+
+        k++;
+        UpdatePlankVisuals();
+
+        if (state != null && state.isCampfireLit)
+            state.AddPlankFuel();
+        else if (k >= MaxPlanks)
+            threePlanksInPlace = true;
+
+        Destroy(plank);
+    }
+
+    public void BurnOnePlank()
+    {
+        if (k <= 1)
+            return;
+
+        k--;
+        UpdatePlankVisuals();
+    }
+
+    private void UpdatePlankVisuals()
+    {
+        if (plank1 != null)
+            plank1.SetActive(k >= 1);
+        if (plank2 != null)
+            plank2.SetActive(k >= 2);
+        if (plank3 != null)
+            plank3.SetActive(k >= 3);
+    }
 
     private void TryLight(Collider other)
     {
-        if (other.gameObject.layer == 8 && threePlanksInPlace && !state.isCampfireLit)
+        if (other.gameObject.layer == FireLayer && threePlanksInPlace && state != null && !state.isCampfireLit)
         {
             fire.SetActive(true);
-            state.isCampfireLit = true;
-            state.timeBeforeFireGone = 180;
+            state.LightFire();
         }
     }
 
     public void HardReset()
     {
         k = 0;
-        plank1.SetActive(false);
-        plank2.SetActive(false);
-        plank3.SetActive(false);
+        UpdatePlankVisuals();
         fire.SetActive(false);
-        state.isCampfireLit = false;
+        if (state != null)
+        {
+            state.isCampfireLit = false;
+            state.ResetBurnProgress();
+        }
         threePlanksInPlace = false;
     }
 }

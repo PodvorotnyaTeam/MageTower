@@ -6,7 +6,7 @@ public class WorkshopBed : MonoBehaviour, IInteractable
     public const string SaveLayout = "tower-workshop";
     public const string OrderPrompt = "Подойди к посетителю у стойки и нажми E, чтобы взять первый заказ.";
     public const string SleepPrompt = "E у кровати — посмотреть итог смены.";
-    public const string FirstOrderRecipe = "1. Закажи в книге 2 медуницы и камень маны. Забери коробку у двери доставки и открой её.\n2. Наполни котёл, удерживая R с ведром над чашей. Положи 3 полена в очаг и поднеси петарду.\n3. Наведи прицел на воду с ингредиентом в руках и нажми E. Когда все ингредиенты растворятся, нажми кнопку варки.";
+    public const string FirstOrderRecipe = "1. Закажи в книге 2 медуницы и камень маны. Забери коробку у двери доставки и открой её.\n2. Наполни котёл, зажав ПКМ и повернув ведро над чашей. Положи 3 полена в очаг и поднеси петарду.\n3. Наведи прицел на воду с ингредиентом в руках и нажми E. Когда все ингредиенты растворятся, возьми ложку и помешай зелье в котле.";
 
     [SerializeField] private QuestData firstOrder;
     [SerializeField] private QuestTextUI orderHud;

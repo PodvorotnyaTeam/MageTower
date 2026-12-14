@@ -30,24 +30,53 @@ public class CauldronState : MonoBehaviour
     [SerializeField, Min(0.05f)] private float mouthRadius = 0.36f;
     [SerializeField, Min(0.05f)] private float maxFloatingSize = 0.19f;
 
-    [Header("Анимация перемешивания")]
-    [Tooltip("Компонент Animator ложки (если не назначен в инспекторе, ищется автоматически на объекте Spoon)")]
-    [SerializeField]
-    private Animator spoonAnimator;
-    [Tooltip("Имя анимации / состояния перемешивания")]
-    [SerializeField]
-    private string stirringAnimationName = "Stirring";
+    [Header("Ручное перемешивание")]
+    [Tooltip("Объект ложки (если не назначен, ищется автоматически по имени Spoon)")]
+    [SerializeField] private Transform spoon;
+    [Tooltip("Сколько полных круговых оборотов ложкой нужно сделать в котле, чтобы сварить зелье")]
+    [SerializeField, Min(0.5f)] private float requiredStirTurns = 2.5f;
+    [Tooltip("Минимальная угловая скорость вращения ложки вокруг центра котла (град/сек)")]
+    [SerializeField, Min(5f)] private float minStirAngularSpeed = 45f;
+    [Tooltip("Минимальное расстояние от центра котла (в метрах), чтобы движение по центру не считалось кругом")]
+    [SerializeField, Min(0.01f)] private float minStirOrbitRadius = 0.06f;
+    [Tooltip("Минимальная непрерывная дуга в одном направлении (в градусах), чтобы отсечь колебания туда-сюда")]
+    [SerializeField, Range(15f, 180f)] private float minContinuousArc = 75f;
+    [Tooltip("Скорость спада прогресса перемешивания (град/сек, 0 = прогресс сохраняется)")]
+    [SerializeField, Min(0f)] private float stirDecaySpeed = 0f;
+    [Tooltip("Нижняя граница зоны перемешивания относительно поверхности воды")]
+    [SerializeField] private float stirMinDepthOffset = -0.55f;
+    [Tooltip("Верхняя граница зоны перемешивания относительно поверхности воды")]
+    [SerializeField] private float stirMaxHeightOffset = 0.25f;
+    [Tooltip("Радиус зоны перемешивания (0 = используется mouthRadius)")]
+    [SerializeField, Min(0f)] private float stirRadius = 0f;
+    [Tooltip("Если включено, перемешивание засчитывается только когда игрок держит ложку в руках")]
+    [SerializeField] private bool requireHeldSpoon = false;
 
     public bool cauldronIsFull = false;
     public bool fireIsLit = false;
     bool isThereIngredient = false;
     private bool isBrewing = false;
     private bool IsHeated => campfire != null && campfire.state != null && campfire.state.isCampfireLit;
+    public float StirProgressNormalized => requiredStirTurns > 0f ? Mathf.Clamp01(stirAngleProgress / (requiredStirTurns * 360f)) : 0f;
 
     private const float EntryDuration = 0.28f;
     private const float SinkDuration = 0.22f;
     private readonly List<FloatingIngredient> floatingIngredients = new();
     private int nextFloatingSlot;
+
+    private Collider[] spoonColliders;
+    private IGrabbable spoonGrabbable;
+    private PlayerInteractor cachedInteractor;
+    private QuestTextUI cachedQuestUI;
+    private Collider activeStirCollider;
+    private Vector3 lastStirPoint;
+    private float stirAngleProgress;
+    private int stirDirection;
+    private float currentArcRun;
+    private bool currentArcCredited;
+    private float reversalBuffer;
+    private int lastDisplayedStirPercent = -1;
+    private float nextHintTime;
 
     private class FloatingIngredient
     {
@@ -63,6 +92,7 @@ public class CauldronState : MonoBehaviour
     private void OnDisable()
     {
         isBrewing = false;
+        ResetStirProgress();
         foreach (var item in floatingIngredients)
         {
             if (item.Stats != null)
@@ -78,44 +108,12 @@ public class CauldronState : MonoBehaviour
             tempRecipes.Add(recipe);
         }
 
-        InitSpoonAnimator();
+        InitSpoon();
     }
 
-    public void InitSpoonAnimator()
+    private void InitSpoon()
     {
-        if (spoonAnimator != null) return;
-
-        // 1. Поиск среди дочерних объектов общего родителя (котла)
-        if (transform.parent != null)
-        {
-            Transform spoonTransform = transform.parent.Find("Spoon");
-            if (spoonTransform != null)
-            {
-                spoonAnimator = spoonTransform.GetComponent<Animator>();
-            }
-        }
-
-        // 2. Если не найден в родителе, ищем ложку со скриптом Animator по всей сцене (включая неактивные объекты)
-        if (spoonAnimator == null)
-        {
-            GameObject[] rootObjects = gameObject.scene.GetRootGameObjects();
-            foreach (var root in rootObjects)
-            {
-                var animators = root.GetComponentsInChildren<Animator>(true);
-                foreach (var anim in animators)
-                {
-                    if (anim.gameObject.name.Equals("Spoon", StringComparison.OrdinalIgnoreCase))
-                    {
-                        spoonAnimator = anim;
-                        break;
-                    }
-                }
-                if (spoonAnimator != null) break;
-            }
-        }
-
-        // 3. Если Spoon найден в сцене, но Animator на нем отсутствует, добавляем компонент автоматически
-        if (spoonAnimator == null)
+        if (spoon == null)
         {
             Transform spoonTransform = transform.parent != null ? transform.parent.Find("Spoon") : null;
             if (spoonTransform == null)
@@ -136,63 +134,13 @@ public class CauldronState : MonoBehaviour
                 }
             }
 
-            if (spoonTransform != null)
-            {
-                spoonAnimator = spoonTransform.GetComponent<Animator>();
-                if (spoonAnimator == null)
-                {
-                    spoonAnimator = spoonTransform.gameObject.AddComponent<Animator>();
-                }
-            }
-        }
-    }
-
-    public void PlayStirringAnimation()
-    {
-        if (spoonAnimator == null)
-        {
-            InitSpoonAnimator();
+            spoon = spoonTransform;
         }
 
-        if (spoonAnimator != null)
+        if (spoon != null)
         {
-            // Если объект Spoon выключен на сцене, активируем его
-            if (!spoonAnimator.gameObject.activeSelf)
-            {
-                spoonAnimator.gameObject.SetActive(true);
-            }
-
-            // Убеждаемся, что Animator включен
-            if (!spoonAnimator.enabled)
-            {
-                spoonAnimator.enabled = true;
-            }
-
-            // Если у ложки есть Rigidbody, делаем kinematic на время анимации, чтобы физика не сбивала движение
-            Rigidbody rb = spoonAnimator.GetComponent<Rigidbody>();
-            if (rb != null)
-            {
-                rb.isKinematic = true;
-            }
-
-            // Сбрасываем триггеры в контроллере, чтобы не было повторного перехода из Idle
-            if (spoonAnimator.runtimeAnimatorController != null)
-            {
-                foreach (var param in spoonAnimator.parameters)
-                {
-                    if (param.type == AnimatorControllerParameterType.Trigger)
-                    {
-                        spoonAnimator.ResetTrigger(param.name);
-                    }
-                }
-            }
-
-            // Запускаем состояние анимации напрямую с начала ровно 1 раз
-            spoonAnimator.Play(stirringAnimationName, 0, 0f);
-        }
-        else
-        {
-            Debug.LogWarning("[CauldronState] Не удалось найти Animator для объекта Spoon!");
+            spoonColliders = spoon.GetComponentsInChildren<Collider>(true);
+            spoonGrabbable = spoon.GetComponent<IGrabbable>();
         }
     }
 
@@ -211,15 +159,247 @@ public class CauldronState : MonoBehaviour
                 floatingIngredients.RemoveAt(i--);
         }
 
-        if (!cooking)
+        if (cooking)
+        {
+            for (int i = 0; i < ingridientsInCauldron.Count; i++)
+            {
+                var item = ingridientsInCauldron[i];
+                if (item == null || CookIngredient(item.GetComponent<IngridientStats>()))
+                    ingridientsInCauldron.RemoveAt(i--);
+            }
+        }
+
+        UpdateManualStirring();
+    }
+
+    private string GetBrewBlockHint()
+    {
+        if (!cauldronIsFull)
+            return "Наполни котёл водой. Зажми ПКМ и поверни ведро над чашей.";
+        if (!IsHeated)
+            return "Разожги очаг. Положи три полена и поднеси петарду.";
+        if (floatingIngredients.Count > 0 || ingridientsInCauldron.Count > 0)
+            return "Подожди, пока ингредиенты растворятся.";
+        if (!isThereIngredient)
+            return "Добавь ингредиенты в котёл.";
+        return null;
+    }
+
+    private bool TryGetImmersedSpoonPoint(out Collider immersedCollider, out Vector3 stirPoint)
+    {
+        immersedCollider = null;
+        stirPoint = Vector3.zero;
+
+        if (spoon == null)
+            InitSpoon();
+        if (spoon == null || !spoon.gameObject.activeInHierarchy)
+            return false;
+
+        if (requireHeldSpoon)
+        {
+            if (cachedInteractor == null)
+                cachedInteractor = FindFirstObjectByType<PlayerInteractor>();
+            if (cachedInteractor == null || spoonGrabbable == null || cachedInteractor.HeldObject != spoonGrabbable)
+                return false;
+        }
+
+        if (spoonColliders == null || spoonColliders.Length == 0)
+            spoonColliders = spoon.GetComponentsInChildren<Collider>(true);
+        if (spoonColliders == null || spoonColliders.Length == 0)
+            return false;
+
+        Vector3 center = waterSurface != null ? waterSurface.position : transform.position;
+        float radius = stirRadius > 0f ? stirRadius : mouthRadius;
+        float radiusSqr = radius * radius;
+
+        Collider best = null;
+        float bestDistSqr = float.MaxValue;
+
+        for (int i = 0; i < spoonColliders.Length; i++)
+        {
+            Collider col = spoonColliders[i];
+            if (col == null || !col.enabled || !col.gameObject.activeInHierarchy)
+                continue;
+
+            Vector3 closest = (col is MeshCollider mc && !mc.convex)
+                ? col.bounds.ClosestPoint(center)
+                : col.ClosestPoint(center);
+
+            Vector3 offset = closest - center;
+            bool inside = offset.x * offset.x + offset.z * offset.z <= radiusSqr
+                && offset.y >= stirMinDepthOffset
+                && offset.y <= stirMaxHeightOffset;
+            if (!inside)
+                continue;
+
+            if (col == activeStirCollider)
+            {
+                best = col;
+                break;
+            }
+
+            float distSqr = (col.bounds.center - center).sqrMagnitude;
+            if (distSqr < bestDistSqr)
+            {
+                best = col;
+                bestDistSqr = distSqr;
+            }
+        }
+
+        if (best == null)
+            return false;
+
+        immersedCollider = best;
+        stirPoint = best.bounds.center;
+        return true;
+    }
+
+    private void ResetStirArcTracking()
+    {
+        stirDirection = 0;
+        currentArcRun = 0f;
+        currentArcCredited = false;
+        reversalBuffer = 0f;
+    }
+
+    private void ResetStirProgress()
+    {
+        stirAngleProgress = 0f;
+        lastDisplayedStirPercent = -1;
+        activeStirCollider = null;
+        ResetStirArcTracking();
+    }
+
+    private void DecayStirProgress()
+    {
+        if (stirDecaySpeed > 0f && stirAngleProgress > 0f)
+            stirAngleProgress = Mathf.Max(0f, stirAngleProgress - stirDecaySpeed * Time.deltaTime);
+    }
+
+    private void UpdateManualStirring()
+    {
+        if (isBrewing)
             return;
 
-        for (int i = 0; i < ingridientsInCauldron.Count; i++)
+        if (!cauldronIsFull || !isThereIngredient)
+            ResetStirProgress();
+
+        if (!TryGetImmersedSpoonPoint(out Collider immersedCollider, out Vector3 stirPoint))
         {
-            var item = ingridientsInCauldron[i];
-            if (item == null || CookIngredient(item.GetComponent<IngridientStats>()))
-                ingridientsInCauldron.RemoveAt(i--);
+            activeStirCollider = null;
+            ResetStirArcTracking();
+            DecayStirProgress();
+            return;
         }
+
+        if (immersedCollider != activeStirCollider)
+        {
+            activeStirCollider = immersedCollider;
+            lastStirPoint = stirPoint;
+            ResetStirArcTracking();
+            return;
+        }
+
+        Vector3 center = waterSurface != null ? waterSurface.position : transform.position;
+        Vector2 prevVec = new Vector2(lastStirPoint.x - center.x, lastStirPoint.z - center.z);
+        Vector2 currVec = new Vector2(stirPoint.x - center.x, stirPoint.z - center.z);
+        lastStirPoint = stirPoint;
+
+        float minRadiusSqr = minStirOrbitRadius * minStirOrbitRadius;
+        if (prevVec.sqrMagnitude < minRadiusSqr || currVec.sqrMagnitude < minRadiusSqr)
+        {
+            ResetStirArcTracking();
+            DecayStirProgress();
+            return;
+        }
+
+        Vector2 move2D = currVec - prevVec;
+        float signedAngle = Vector2.SignedAngle(prevVec, currVec);
+        float absAngle = Mathf.Abs(signedAngle);
+        float dt = Mathf.Max(Time.deltaTime, 0.0001f);
+        float angularSpeed = absAngle / dt;
+
+        if (absAngle < 0.01f || absAngle > 90f || angularSpeed < minStirAngularSpeed || move2D.sqrMagnitude < 1e-8f)
+        {
+            DecayStirProgress();
+            return;
+        }
+
+        Vector2 tangentDir = new Vector2(-currVec.y, currVec.x).normalized;
+        float tangentialRatio = Mathf.Abs(Vector2.Dot(move2D.normalized, tangentDir));
+        if (tangentialRatio < 0.4f)
+            return;
+
+        int dir = signedAngle > 0f ? 1 : -1;
+        if (stirDirection == 0)
+        {
+            stirDirection = dir;
+            currentArcRun = absAngle;
+            currentArcCredited = false;
+            reversalBuffer = 0f;
+        }
+        else if (dir == stirDirection)
+        {
+            reversalBuffer = 0f;
+            currentArcRun += absAngle;
+        }
+        else
+        {
+            reversalBuffer += absAngle;
+            if (reversalBuffer >= 15f)
+            {
+                stirDirection = dir;
+                currentArcRun = reversalBuffer;
+                currentArcCredited = false;
+                reversalBuffer = 0f;
+            }
+            return;
+        }
+
+        if (currentArcRun < minContinuousArc)
+            return;
+
+        string hint = GetBrewBlockHint();
+        if (hint != null)
+        {
+            if (Time.time >= nextHintTime)
+            {
+                nextHintTime = Time.time + 1.5f;
+                ShowStatus(hint);
+            }
+            return;
+        }
+
+        if (!currentArcCredited)
+        {
+            stirAngleProgress += currentArcRun;
+            currentArcCredited = true;
+        }
+        else
+        {
+            stirAngleProgress += absAngle;
+        }
+
+        float requiredDegrees = requiredStirTurns * 360f;
+        int percent = Mathf.Clamp(Mathf.RoundToInt(StirProgressNormalized * 100f), 0, 100);
+
+        if (stirAngleProgress >= requiredDegrees)
+        {
+            ResetStirProgress();
+            ExecuteBrewResults();
+        }
+        else if (percent != lastDisplayedStirPercent && (lastDisplayedStirPercent < 0 || Mathf.Abs(percent - lastDisplayedStirPercent) >= 5))
+        {
+            lastDisplayedStirPercent = percent;
+            ShowStatus($"Перемешивание: {percent}%");
+        }
+    }
+
+    private void ShowStatus(string message)
+    {
+        if (cachedQuestUI == null)
+            cachedQuestUI = FindFirstObjectByType<QuestTextUI>();
+        cachedQuestUI?.ShowStatus(message);
     }
 
     public void OnTriggerEnter(Collider other)
@@ -388,60 +568,8 @@ public class CauldronState : MonoBehaviour
         if (isBrewing)
             return;
 
-        string hint = !cauldronIsFull ? "Наполни котёл водой. Зажми ПКМ и поверни ведро над чашей." :
-            !IsHeated ? "Разожги очаг. Положи три полена и поднеси петарду." :
-            floatingIngredients.Count > 0 || ingridientsInCauldron.Count > 0 ? "Подожди, пока ингредиенты растворятся." :
-            !isThereIngredient ? "Добавь ингредиенты в котёл." : null;
-        if (hint != null)
-        {
-            FindFirstObjectByType<QuestTextUI>()?.ShowStatus(hint);
-            return;
-        }
-        StartCoroutine(BrewRoutine());
-    }
-
-    private IEnumerator BrewRoutine()
-    {
-        isBrewing = true;
-        PlayStirringAnimation();
-
-        if (spoonAnimator != null)
-        {
-            // Ждем 1 кадр, чтобы Animator обновил состояние
-            yield return null;
-
-            float duration = 0f;
-            if (spoonAnimator.runtimeAnimatorController != null)
-            {
-                foreach (var clip in spoonAnimator.runtimeAnimatorController.animationClips)
-                {
-                    if (clip.name == stirringAnimationName)
-                    {
-                        duration = clip.length;
-                        break;
-                    }
-                }
-            }
-
-            if (duration > 0f)
-            {
-                float speed = Mathf.Max(0.0001f, spoonAnimator.speed);
-                yield return new WaitForSeconds(duration / speed);
-            }
-            else
-            {
-                // Запасное ожидание по normalizedTime, если длительность клипа не найдена
-                while (spoonAnimator != null &&
-                       spoonAnimator.GetCurrentAnimatorStateInfo(0).IsName(stirringAnimationName) &&
-                       spoonAnimator.GetCurrentAnimatorStateInfo(0).normalizedTime < 1f)
-                {
-                    yield return null;
-                }
-            }
-        }
-
-        ExecuteBrewResults();
-        isBrewing = false;
+        string hint = GetBrewBlockHint() ?? "Чтобы сварить зелье, помешай в котле ложкой.";
+        ShowStatus(hint);
     }
 
     private void ExecuteBrewResults()
@@ -480,13 +608,27 @@ public class CauldronState : MonoBehaviour
         {
             int index = attributesInCauldron.IndexOf(attributesInCauldron.Max());
             Instantiate(failedRecipes[index], resultPoint.transform);
+            ShowStatus("Зелье не удалось.");
         }
-        bucket_Behavior.ResetWaterLLevels();
+        if (bucket_Behavior != null)
+            bucket_Behavior.ResetWaterLLevels();
 
         tempRecipes = new List<Recipes>(recipes);
         attributesInCauldron = new List<int> { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
         ingridientsInCauldron.Clear();
         nextFloatingSlot = 0;
         isThereIngredient = false;
+        ResetStirProgress();
+    }
+
+    private void OnDrawGizmosSelected()
+    {
+        Vector3 center = waterSurface != null ? waterSurface.position : transform.position;
+        float radius = stirRadius > 0f ? stirRadius : mouthRadius;
+        Gizmos.color = new Color(0.2f, 0.8f, 1f, 0.7f);
+        Gizmos.DrawWireSphere(center + Vector3.up * stirMinDepthOffset, radius);
+        Gizmos.DrawWireSphere(center + Vector3.up * stirMaxHeightOffset, radius);
+        Gizmos.color = new Color(1f, 0.85f, 0.2f, 0.7f);
+        Gizmos.DrawWireSphere(center, minStirOrbitRadius);
     }
 }
